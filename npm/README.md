@@ -45,7 +45,7 @@ Both engines return byte-for-byte identical answers across the synthetic corpus 
 
 `createProbe()` defaults to `engine: 'auto'`: under Bun it uses the native library when one is found, and WebAssembly everywhere else.
 
-**This package carries the WebAssembly module (~125 KB). The native library comes in a package of its own for each platform**, listed as an optional dependency, so npm installs only the one for your machine (about 250 KB) and `createProbe()` under Bun finds it with no configuration:
+**This package carries the WebAssembly module (~145 KB). The native library comes in a package of its own for each platform**, listed as an optional dependency, so npm installs only the one for your machine (about 250 KB) and `createProbe()` under Bun finds it with no configuration:
 
 | Platform | Package |
 |---|---|

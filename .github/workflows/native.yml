@@ -147,7 +147,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-      # wasm-opt (binaryen) makes the module about 12% smaller; npm/build.ts uses it when it is installed.
+      # wasm-opt (binaryen) makes the module about 8% smaller; npm/build.ts uses it when it is installed.
       - run: sudo apt-get update && sudo apt-get install -y binaryen
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -157,7 +157,7 @@ jobs:
         run: |
           set -euo pipefail
           bun npm/build.ts | tee build.log
-          grep -q 'wasm-opt -Oz' build.log || { echo "::error::the wasm module was not optimised"; exit 1; }
+          grep -q 'wasm-opt -O3' build.log || { echo "::error::the wasm module was not optimised"; exit 1; }
           bun npm/native-packages.ts libs npm/native-packages
           mkdir tarballs
           for dir in npm/native-packages/*/; do (cd "$dir" && npm pack --pack-destination "$GITHUB_WORKSPACE/tarballs"); done

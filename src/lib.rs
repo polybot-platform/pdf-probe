@@ -38,7 +38,8 @@ use xref::{Entry, Xref};
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Limits {
-    /// More pages than this is reported as [`Failure::TooManyPages`].
+    /// More pages than this is reported as [`Failure::TooManyPages`]. Both `/Count` and the pages found in the
+    /// tree are held to it.
     pub max_pages: usize,
     /// The largest input accepted, in bytes. Checked before anything is parsed ([`Limit::InputBytes`]).
     pub max_input_bytes: usize,
@@ -187,9 +188,9 @@ pub struct Probe {
     pub repaired: bool,
     /// Whether any page's effective visible box (`MediaBox ∩ CropBox`) is smaller than its `MediaBox`.
     pub cropped: bool,
-    /// Whether the page tree holds more pages than the `/Count` that `pages` comes from, or has a part after
-    /// them that could not be read. pdf.js and poppler stop at `/Count` too, but another reader may not: refuse
-    /// the file if `pages` has to hold for a tool that walks the tree.
+    /// Whether another reader could find more pages than `pages`: the page tree holds more than its `/Count`
+    /// (though not more than [`Limits::max_pages`]), has a damaged part after the counted pages, or has a page
+    /// with `/Kids` of its own. Refuse the file if `pages` has to be exact for a tool that walks the tree.
     pub undercounted: bool,
 }
 
@@ -202,7 +203,8 @@ pub enum Failure {
     Unparseable(&'static str),
     /// Well-formed, but with no pages.
     Empty,
-    /// More pages than [`Limits::max_pages`].
+    /// More pages than [`Limits::max_pages`]. `pages` is what `/Count` claims or, if that is missing or was
+    /// within the cap, one more than the cap: counting stops there.
     TooManyPages { pages: usize },
     /// A resource limit was hit. The file may be fine; it is more than this call will do.
     LimitExceeded(Limit),
@@ -531,9 +533,9 @@ fn run(
     doc.crypto = encrypt::setup(&mut doc)?;
     let encrypted = doc.crypto.is_some();
     let collected = pages::collect(&mut doc, limits.max_pages)?;
-    if collected.sizes.len() > limits.max_pages {
+    if collected.found > limits.max_pages {
         return Err(Failure::TooManyPages {
-            pages: collected.count.unwrap_or(collected.sizes.len()),
+            pages: collected.count.unwrap_or(0).max(collected.found),
         }
         .into());
     }
@@ -998,19 +1000,100 @@ mod tests {
     }
 
     #[test]
-    fn looking_past_the_count_stops_at_the_first_page() {
-        let refs = "4 0 R ".repeat(1000);
-        let counted = one_counted_page(&refs, &[(4, "<< /Type /Page >>")]);
-        // The same bytes but for the name of the key, so that every page is read.
-        let uncounted = String::from_utf8(counted.clone())
+    fn the_cap_holds_for_the_tree_not_only_for_the_count() {
+        let page = "<< /Type /Page /Parent 2 0 R >>";
+        let ask = |rest: &str, cap: usize| {
+            probe(
+                &one_counted_page(rest, &[(4, page)]),
+                &Limits::default().max_pages(cap),
+            )
+            .map(|p| (p.pages, p.sizes.len(), p.undercounted))
+        };
+        let many = "4 0 R ".repeat(1000);
+        for cap in [1, 2, 1000] {
+            let over = Err(Failure::TooManyPages { pages: cap + 1 });
+            assert_eq!(ask(&many, cap), over, "cap {cap}");
+            // Damage does not hide the pages behind it.
+            assert_eq!(
+                ask(&format!("9 0 R 7 2 0 R {many}"), cap),
+                over,
+                "cap {cap}"
+            );
+        }
+        assert_eq!(ask(&many, 1001), Ok((1, 1, true)));
+        assert_eq!(ask("4 0 R", 2), Ok((1, 1, true)));
+        assert_eq!(ask("", 1), Ok((1, 1, false)));
+    }
+
+    #[test]
+    fn pages_past_the_count_are_not_measured() {
+        // Page 4's box overflows, which refuses the file if the page is measured.
+        let n = format!("1{}", "0".repeat(200));
+        let huge = format!("<< /Type /Page /MediaBox [0 0 {n} {n}] /UserUnit {n} >>");
+        let pdf = one_counted_page("4 0 R", &[(4, &huge)]);
+        let p = probe(&pdf, &Limits::default()).unwrap();
+        assert_eq!((p.pages, p.undercounted), (1, true));
+        let honest = String::from_utf8(pdf)
             .unwrap()
-            .replace("/Count", "/Other");
-        let counted = probe(&counted, &Limits::default()).unwrap();
-        let uncounted = probe(uncounted.as_bytes(), &Limits::default()).unwrap();
-        assert_eq!((counted.pages, counted.undercounted), (1, true));
-        assert_eq!((uncounted.pages, uncounted.undercounted), (1001, false));
-        // Only the first of the 1,000 extra pages is looked at.
-        assert!(uncounted.work - counted.work >= 999 * meter::cost::NODE);
+            .replace("/Count 1", "/Count 2");
+        assert_eq!(
+            probe(honest.as_bytes(), &Limits::default()),
+            Err(Failure::Unparseable("page size out of range"))
+        );
+    }
+
+    /// The page counts here are pdf.js's own answers for these trees.
+    #[test]
+    fn a_node_that_says_it_is_a_page_is_one_even_with_kids() {
+        let page = "<< /Type /Page /Parent 2 0 R >>";
+        let two = |kid: &str, count: &str| {
+            let root = format!("<< /Type /Pages /Kids [3 0 R 4 0 R] {count} >>");
+            build(
+                &[
+                    (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+                    (2, root.as_str()),
+                    (3, page),
+                    (4, kid),
+                    (5, page),
+                    (6, "/Page"),
+                ],
+                1,
+            )
+        };
+        let limits = Limits::default();
+        let answer = |pdf: &[u8]| probe(pdf, &limits).map(|p| (p.pages, p.undercounted));
+        for count in ["/Count 2", ""] {
+            for (kid, flagged) in [
+                ("<< /Type /Page /Kids [] >>", false),
+                ("<< /Type 6 0 R /Kids [] >>", false),
+                ("<< /Type /Page /Kids 5 >>", false),
+                // One page to pdf.js, and three to a reader that goes by /Kids.
+                ("<< /Type /Page /Kids [5 0 R 5 0 R 5 0 R] >>", true),
+            ] {
+                assert_eq!(answer(&two(kid, count)), Ok((2, flagged)), "{kid} {count}");
+            }
+            // Still a node, not a page.
+            let node = two("<< /Type /Pages /Kids [5 0 R 5 0 R] >>", "");
+            assert_eq!(answer(&node), Ok((3, false)));
+        }
+        // The same page past a /Count of 1 is seen, and held to the cap.
+        let hidden = two("<< /Type /Page /Kids [] >>", "/Count 1");
+        assert_eq!(answer(&hidden), Ok((1, true)));
+        assert_eq!(
+            probe(&hidden, &Limits::default().max_pages(1)),
+            Err(Failure::TooManyPages { pages: 2 })
+        );
+        // The root is a node whatever its /Type.
+        let root = build(
+            &[
+                (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+                (2, "<< /Type /Page /Kids [3 0 R 4 0 R] /Count 2 >>"),
+                (3, page),
+                (4, page),
+            ],
+            1,
+        );
+        assert_eq!(answer(&root), Ok((2, false)));
     }
 
     #[test]
@@ -1031,12 +1114,9 @@ mod tests {
     }
 
     #[test]
-    fn the_cap_and_an_empty_count_are_judged_before_undercounting() {
+    fn a_count_over_the_cap_or_of_zero_is_refused_as_before() {
         let page = &[(4, "<< /Type /Page /Parent 2 0 R >>")][..];
         let pdf = one_counted_page("4 0 R", page);
-        // Exactly at the cap: answered, and flagged.
-        let p = probe(&pdf, &Limits::default().max_pages(1)).unwrap();
-        assert_eq!((p.pages, p.undercounted), (1, true));
         assert_eq!(
             probe(&pdf, &Limits::default().max_pages(0)),
             Err(Failure::TooManyPages { pages: 1 })

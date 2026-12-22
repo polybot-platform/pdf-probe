@@ -39,6 +39,8 @@ struct Inherit {
 
 pub(crate) struct Collected {
     pub sizes: Vec<PageSize>,
+    /// Every page found in the tree, up to one past the cap. More than `sizes` if `/Count` is too low.
+    pub found: usize,
     pub count: Option<usize>,
     pub catalog_version: Option<(u8, u8)>,
     pub cropped: bool,
@@ -109,27 +111,23 @@ pub(crate) fn collect(doc: &mut Doc, cap: usize) -> Result<Collected, Fault> {
     let mut walk = Walk {
         limit,
         last: count.map(|c| c.saturating_sub(1)),
-        // Past the cap, or with no pages at all, the file is refused and the flag is never seen.
+        cap,
+        // Past the cap, or with no pages at all, the file is refused whatever follows.
         look_past: count.is_some_and(|c| c > 0 && c <= cap),
         path: root_num.into_iter().collect(),
         sizes: Vec::new(),
+        found: 0,
         cropped: false,
         undercounted: false,
     };
-    match walk.node(doc, &root, &Inherit::default(), 0) {
-        // Every page /Count promised was read, and what follows them can't be. The answer stands, but nothing
-        // shows that no page follows: a reader that skips the damage could find more.
-        Err(fault) if walk.counted_all() && !is_limit_error(&fault.failure) => {
-            walk.undercounted = true;
-        }
-        result => result?,
-    }
+    walk.node(doc, &root, &Inherit::default(), 0)?;
     Ok(Collected {
+        undercounted: walk.undercounted || walk.found > walk.sizes.len(),
         sizes: walk.sizes,
+        found: walk.found,
         count,
         catalog_version,
         cropped: walk.cropped,
-        undercounted: walk.undercounted,
     })
 }
 
@@ -139,23 +137,37 @@ struct Walk {
     limit: usize,
     /// The index of the last page, going by `/Count`.
     last: Option<usize>,
-    /// Whether to go on after `limit` pages, only to see if there is another one.
+    cap: usize,
+    /// Whether to go on after `limit` pages, only counting, until the cap is passed.
     look_past: bool,
     /// The object numbers from the root to the current node, to detect a loop.
     path: Vec<u32>,
     sizes: Vec<PageSize>,
+    /// Every page found, with those past `/Count` that were not measured.
+    found: usize,
     cropped: bool,
+    /// Whether some part of the tree may hold pages that `found` does not count.
     undercounted: bool,
 }
 
 impl Walk {
-    /// Whether every page asked for has been read. A walk that is still going is looking for one more.
-    fn counted_all(&self) -> bool {
+    /// Whether every page asked for has been read. A walk that is still going is only counting.
+    fn read_all(&self) -> bool {
         self.sizes.len() >= self.limit
     }
 
     fn done(&self) -> bool {
-        self.counted_all() && (!self.look_past || self.undercounted)
+        self.read_all() && (!self.look_past || self.found > self.cap)
+    }
+
+    fn page(&mut self, doc: &mut Doc, page: &Dict, inherit: &Inherit) -> Result<(), Fault> {
+        if !self.read_all() {
+            let (size, page_cropped) = page_size(doc, page, inherit)?;
+            self.cropped |= page_cropped;
+            self.sizes.push(size);
+        }
+        self.found += 1;
+        Ok(())
     }
 
     fn node(
@@ -172,16 +184,20 @@ impl Walk {
             return fail("the page tree is too deep");
         }
         let Some(kids) = node.get(b"Kids").cloned() else {
-            // No /Kids: this node is a page.
-            if self.counted_all() {
-                self.undercounted = true;
-                return Ok(());
-            }
-            let (size, page_cropped) = page_size(doc, node, inherit)?;
-            self.cropped |= page_cropped;
-            self.sizes.push(size);
-            return Ok(());
+            return self.page(doc, node, inherit);
         };
+        // A page is a node without /Kids, or one that says it is a page. The root is never judged by its
+        // /Type. All as in pdf.js.
+        if depth > 0 && is_type_page(doc, node)? {
+            // A reader that goes by /Kids alone would find the pages in it instead.
+            self.undercounted |= match doc.resolve(&kids) {
+                Ok(Obj::Array(kids)) => !kids.is_empty(),
+                Ok(_) => false,
+                Err(f) if is_limit_error(&f) => return Err(f.into()),
+                Err(_) => true,
+            };
+            return self.page(doc, node, inherit);
+        }
         let kids = doc
             .resolve(&kids)
             .map_err(|f| tree_fault(f, self.sizes.len(), self.last))?;
@@ -203,27 +219,54 @@ impl Walk {
                 break;
             }
             doc.meter.charge(cost::NODE)?;
-            match kid {
-                Obj::Ref(n, _) => {
-                    if self.path.contains(n) {
-                        return fail("the page tree loops");
-                    }
-                    let fetched = doc
-                        .fetch(*n)
-                        .map_err(|f| tree_fault(f, self.sizes.len(), self.last))?;
-                    let Obj::Dict(child) = fetched else {
-                        return fail("a page tree kid is not a dictionary");
-                    };
-                    self.path.push(*n);
-                    self.node(doc, &child, &here, depth + 1)?;
-                    self.path.pop();
+            let on_path = self.path.len();
+            match self.kid(doc, kid, &here, depth) {
+                // Every page /Count promised was read, so damage after them does not change the answer. But a
+                // reader that skips it could find more pages, so the count goes on past it, as that reader would.
+                Err(fault) if self.read_all() && !is_limit_error(&fault.failure) => {
+                    self.undercounted = true;
+                    self.path.truncate(on_path);
                 }
-                Obj::Dict(child) => self.node(doc, child, &here, depth + 1)?,
-                _ => return fail("a page tree kid is not a reference"),
+                result => result?,
             }
         }
         Ok(())
     }
+
+    fn kid(
+        &mut self,
+        doc: &mut Doc,
+        kid: &Obj,
+        inherit: &Inherit,
+        depth: usize,
+    ) -> Result<(), Fault> {
+        match kid {
+            Obj::Ref(n, _) => {
+                if self.path.contains(n) {
+                    return fail("the page tree loops");
+                }
+                let fetched = doc
+                    .fetch(*n)
+                    .map_err(|f| tree_fault(f, self.sizes.len(), self.last))?;
+                let Obj::Dict(child) = fetched else {
+                    return fail("a page tree kid is not a dictionary");
+                };
+                self.path.push(*n);
+                self.node(doc, &child, inherit, depth + 1)?;
+                self.path.pop();
+                Ok(())
+            }
+            Obj::Dict(child) => self.node(doc, child, inherit, depth + 1),
+            _ => fail("a page tree kid is not a reference"),
+        }
+    }
+}
+
+fn is_type_page(doc: &mut Doc, node: &Dict) -> Result<bool, Failure> {
+    let Some(kind) = node.get(b"Type") else {
+        return Ok(false);
+    };
+    Ok(matches!(doc.resolve(kind)?, Obj::Name(name) if name[..] == b"Page"[..]))
 }
 
 type Rect = [f64; 4];

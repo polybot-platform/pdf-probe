@@ -31,7 +31,7 @@ The gate is "identical to pdf.js" except for the fixtures listed, with reasons, 
 |---|---|---|---|
 | `empty-page-tree.pdf` | readable, 0 pages | failure, kind `empty` | A document with no pages has nothing to count; a caller checking `pages <= cap` would let it through. Its own kind, not `unparseable`: the file is well-formed, just empty |
 
-Deliberately **not** differences, because the library matches pdf.js: trusting `/Count` (`count-undercounts.pdf`, `count-overcounts.pdf`), failing on a page-tree cycle, failing on a user password, and failing on a missing or truncated cross-reference table. Gemini follows `/Count` too, so a stricter count would reject files the model accepts.
+Deliberately **not** differences, because the library matches pdf.js: trusting `/Count` (`count-undercounts.pdf`, `count-overcounts.pdf`), failing on a page-tree cycle, failing on a user password, and failing on a missing or truncated cross-reference table. Gemini follows `/Count` too, so by default `/Count` decides `pages`; only a tree with more pages than the caller's cap is refused whatever its `/Count`.
 
 ## poppler as a third opinion
 

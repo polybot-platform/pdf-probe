@@ -67,7 +67,10 @@ test('reports a page tree with more pages than /Count', async () => {
       return { status, pages, sizes: sizes?.length, undercounted }
     }
     assert.deepEqual(answer(1), { status: 'ok', pages: 1, sizes: 1, undercounted: true }, engine)
-    assert.deepEqual(answer(1, { maxPages: 1 }), { status: 'ok', pages: 1, sizes: 1, undercounted: true }, engine)
+    // The cap holds for the pages in the tree, not only for the claim.
+    assert.deepEqual(probe.check(lying(1), { maxPages: 1 }), { status: 'tooManyPages', pages: 2 }, engine)
+    assert.deepEqual(probe.check(lying(1), { maxPages: 2 }), { status: 'tooManyPages', pages: 3 }, engine)
+    assert.deepEqual(answer(1, { maxPages: 3 }), { status: 'ok', pages: 1, sizes: 1, undercounted: true }, engine)
     assert.deepEqual(answer(3), { status: 'ok', pages: 3, sizes: 3, undercounted: false }, engine)
     assert.deepEqual(answer(9), { status: 'ok', pages: 3, sizes: 3, undercounted: false }, engine)
   }

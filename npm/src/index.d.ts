@@ -14,9 +14,9 @@ export type ProbeResult =
       /** Whether any page's effective visible box (`MediaBox ∩ CropBox`) is smaller than its `MediaBox`. */
       cropped: boolean
       /**
-       * Whether the page tree holds more pages than the `/Count` that `pages` comes from, or has a part after them
-       * that could not be read. pdf.js and poppler stop at `/Count` too, but another reader may not: refuse the
-       * file if `pages` has to hold for a tool that walks the tree.
+       * Whether another reader could find more pages than `pages`: the page tree holds more than its `/Count`
+       * (though not more than `maxPages`), has a damaged part after the counted pages, or has a page with `/Kids`
+       * of its own. Refuse the file if `pages` has to be exact for a tool that walks the tree.
        */
       undercounted: boolean
     }
@@ -43,7 +43,10 @@ export interface CreateOptions {
 }
 
 export interface CheckOptions {
-  /** More pages than this is reported as `tooManyPages`. At most 1,000,000. Default 10,000. */
+  /**
+   * More pages than this is reported as `tooManyPages`, whether `/Count` claims them or the page tree holds them.
+   * At most 1,000,000. Default 10,000.
+   */
   maxPages?: number
   /**
    * The largest input accepted, in bytes. A larger one is `limitExceeded` (`inputBytes`) before anything is

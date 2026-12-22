@@ -31,7 +31,7 @@ The gate is "identical to pdf.js" except for the fixtures listed, with reasons, 
 |---|---|---|---|
 | `empty-page-tree.pdf` | readable, 0 pages | failure, kind `empty` | A document with no pages has nothing to count; a caller checking `pages <= cap` would let it through. Its own kind, not `unparseable`: the file is well-formed, just empty |
 
-Deliberately **not** differences, because the library matches pdf.js: trusting `/Count` (`count-undercounts.pdf`, `count-overcounts.pdf`), failing on a page-tree cycle, failing on a user password, and failing on a missing or truncated cross-reference table. Gemini follows `/Count` too, so a stricter count would reject files the model accepts.
+Deliberately **not** differences, because the library matches pdf.js: trusting `/Count` (`count-undercounts.pdf`, `count-overcounts.pdf`), failing on a page-tree cycle, failing on a user password, and failing on a missing or truncated cross-reference table. Gemini follows `/Count` too, so by default `/Count` decides `pages`; only a tree with more pages than the caller's cap is refused whatever its `/Count`.
 
 ## poppler as a third opinion
 
@@ -60,4 +60,4 @@ pdf.js and poppler agree on 962 of the 987. The 25 that differ are triaged in [`
 - `hybrid-reference-oversize.pdf` was malformed in the first version (the classic table marked the compressed objects free, so pdf.js and poppler never reached the `/XRefStm`). It now omits them from the table's subsections, and pdf.js and poppler agree: 1 page, 1700 x 2400 pt.
 - The encrypted fixtures use random keys and IDs, so their bytes differ on every run. The results do not.
 - `expected-pdfjs.json` records pdf.js's behaviour, not the truth. Where pdf.js and poppler disagree with what a reader should do, say so in the differential test as an intended difference.
-- `count-undercounts.pdf` (a tree of 5 pages with `/Count 2`) reads as 2 pages in pdf.js and poppler. That is the behaviour to match.
+- `count-undercounts.pdf` (a tree of 5 pages with `/Count 2`) reads as 2 pages in pdf.js and poppler. That is the behaviour to match. The library also sets `undercounted` on it, which pdf.js has no equivalent of, so the differential test does not compare it.

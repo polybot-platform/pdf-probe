@@ -16,7 +16,7 @@
 //! | 0 | u32 | status: 0 ok, 1 unparseable, 2 empty, 3 too many pages, 4 internal error (a panic), 5 limit exceeded |
 //! | 4 | u32 | page count (status 0 and 3), else 0 |
 //! | 8 | u32 | number of page sizes that follow (status 0), else 0 |
-//! | 12 | u32 | status 0: packed metadata (`bit 0` encrypted, `bit 1` repaired, `bit 2` cropped, `bits 8..16` version major, `bits 16..24` version minor); other statuses: length of the reason text, in bytes |
+//! | 12 | u32 | status 0: packed metadata (`bit 0` encrypted, `bit 1` repaired, `bit 2` cropped, `bit 3` undercounted, `bits 8..16` version major, `bits 16..24` version minor); other statuses: length of the reason text, in bytes |
 //! | 16 | f64 x 2 each | width and height of each page in points |
 //! | after | bytes | the reason, UTF-8 (status 1 and 4), else empty; for status 5 the name of the limit: `inputBytes`, `work`, `objects`, `xrefSections`, `decompressed` or `values` (more may be added) |
 //!
@@ -34,7 +34,7 @@ use pdf_probe::{Failure, Limits, Probe, probe};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// Bumped when the result layout or the function signature changes.
-pub const ABI_VERSION: u32 = 3;
+pub const ABI_VERSION: u32 = 4;
 
 pub const STATUS_OK: u32 = 0;
 pub const STATUS_UNPARSEABLE: u32 = 1;
@@ -46,6 +46,7 @@ pub const STATUS_LIMIT_EXCEEDED: u32 = 5;
 pub const FLAG_ENCRYPTED: u32 = 1 << 0;
 pub const FLAG_REPAIRED: u32 = 1 << 1;
 pub const FLAG_CROPPED: u32 = 1 << 2;
+pub const FLAG_UNDERCOUNTED: u32 = 1 << 3;
 
 /// The size of the fixed header.
 pub const HEADER: usize = 16;
@@ -77,6 +78,9 @@ fn pack_meta(p: &Probe) -> usize {
     }
     if p.cropped {
         flags |= FLAG_CROPPED;
+    }
+    if p.undercounted {
+        flags |= FLAG_UNDERCOUNTED;
     }
     if let Some((major, minor)) = p.version {
         flags |= (u32::from(major) << 8) | (u32::from(minor) << 16);
@@ -256,10 +260,12 @@ mod tests {
             encrypted: true,
             repaired: false,
             cropped: true,
+            undercounted: true,
         };
         let b = encode(Ok(Ok(probe)));
         assert_eq!(b.len(), HEADER + 2 * 16);
-        let expected_meta = FLAG_ENCRYPTED | FLAG_CROPPED | (1 << 8) | (7 << 16);
+        let expected_meta =
+            FLAG_ENCRYPTED | FLAG_CROPPED | FLAG_UNDERCOUNTED | (1 << 8) | (7 << 16);
         assert_eq!(
             [u32_at(&b, 0), u32_at(&b, 4), u32_at(&b, 8), u32_at(&b, 12)],
             [STATUS_OK, 2, 2, expected_meta]

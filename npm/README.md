@@ -4,7 +4,7 @@ A small, fail-closed reader for untrusted PDFs. Given the bytes of a PDF and a p
 
 - **Page count** (`pages`)
 - **Effective size of each page** in points (`sizes`: `MediaBox ∩ CropBox`, with `/Rotate` and `/UserUnit` applied)
-- **Structural flags** collected along the way (`version`, `encrypted`, `repaired`, `cropped`)
+- **Structural flags** collected along the way (`version`, `encrypted`, `repaired`, `cropped`, `undercounted`)
 
 It does not render, extract text, or decode images. Anything it cannot parse with confidence is reported as a failure (`unparseable`), never guessed at.
 
@@ -24,6 +24,7 @@ switch (result.status) {
     // result.encrypted: boolean (opened with empty user password)
     // result.repaired: boolean (damaged xref recovered by scanning)
     // result.cropped: boolean (at least one page has CropBox < MediaBox)
+    // result.undercounted: boolean (the page tree may hold more pages than `pages`)
     break
   case 'tooManyPages': // result.pages
   case 'empty': // well-formed, no pages
@@ -72,7 +73,7 @@ A native shared library can be embedded the same way and passed as `nativeLibrar
 
 ## Options and limits
 
-- **Page cap (`maxPages`):** Default `10,000` (max `1,000,000`). More pages than that returns `{ status: 'tooManyPages', pages }`.
+- **Page cap (`maxPages`):** Default `10,000` (max `1,000,000`). More pages than that returns `{ status: 'tooManyPages', pages }`, whether `/Count` claims them or the page tree holds them.
 - **Input size (`maxInputBytes`):** Default `10 MiB` (max `4,294,967,295`). Checked first: a larger input returns `{ status: 'limitExceeded', limit: 'inputBytes' }` before anything is parsed.
 - **Work budget (`maxWork`):** Default `~1.07 billion` units (roughly a second). A unit is roughly a nanosecond of work, counted deterministically so the same file costs the same units on every machine. Rounded up to a multiple of one million. Running out returns `{ status: 'limitExceeded', limit: 'work' }`.
 - **Structural limits:** Object count (`1,000,000`), xref chain length (`256`), decompressed bytes (`64 MiB`), and parsed values alive at once (`1,000,000`, which keeps peak memory to about 170 MB in the worst files we built) have fixed bounds inside the library and return `limitExceeded` if reached.

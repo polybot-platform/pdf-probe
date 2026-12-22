@@ -15,7 +15,8 @@ switch (result.status) {
     const encrypted: boolean = result.encrypted
     const repaired: boolean = result.repaired
     const cropped: boolean = result.cropped
-    void [width, height, pages, version, encrypted, repaired, cropped]
+    const undercounted: boolean = result.undercounted
+    void [width, height, pages, version, encrypted, repaired, cropped, undercounted]
     break
   }
   case 'unparseable':

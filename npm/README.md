@@ -4,7 +4,7 @@ A small, fail-closed reader for untrusted PDFs. Given the bytes of a PDF and a p
 
 - **Page count** (`pages`)
 - **Effective size of each page** in points (`sizes`: `MediaBox ∩ CropBox`, with `/Rotate` and `/UserUnit` applied)
-- **Structural flags** collected along the way (`version`, `encrypted`, `repaired`, `cropped`)
+- **Structural flags** collected along the way (`version`, `encrypted`, `repaired`, `cropped`, `undercounted`)
 
 It does not render, extract text, or decode images. Anything it cannot parse with confidence is reported as a failure (`unparseable`), never guessed at.
 
@@ -24,6 +24,7 @@ switch (result.status) {
     // result.encrypted: boolean (opened with empty user password)
     // result.repaired: boolean (damaged xref recovered by scanning)
     // result.cropped: boolean (at least one page has CropBox < MediaBox)
+    // result.undercounted: boolean (the page tree may hold more pages than `pages`)
     break
   case 'tooManyPages': // result.pages
   case 'empty': // well-formed, no pages

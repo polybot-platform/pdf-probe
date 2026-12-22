@@ -13,6 +13,12 @@ export type ProbeResult =
       repaired: boolean
       /** Whether any page's effective visible box (`MediaBox ∩ CropBox`) is smaller than its `MediaBox`. */
       cropped: boolean
+      /**
+       * Whether the page tree holds more pages than the `/Count` that `pages` comes from, or has a part after them
+       * that could not be read. pdf.js and poppler stop at `/Count` too, but another reader may not: refuse the
+       * file if `pages` has to hold for a tool that walks the tree.
+       */
+      undercounted: boolean
     }
   | { status: 'unparseable'; reason: string }
   | { status: 'empty' }

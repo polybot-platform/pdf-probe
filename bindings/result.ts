@@ -11,6 +11,7 @@ export type ProbeResult =
       encrypted: boolean
       repaired: boolean
       cropped: boolean
+      undercounted: boolean
     }
   | { status: 'unparseable'; reason: string }
   | { status: 'empty' }
@@ -21,7 +22,7 @@ export type ProbeResult =
 /** Which limit was hit. */
 export type LimitName = 'inputBytes' | 'work' | 'objects' | 'xrefSections' | 'decompressed' | 'values'
 
-export const ABI_VERSION = 3
+export const ABI_VERSION = 4
 export const HEADER = 16
 /** Rust's `Limits::default().max_input_bytes`. A test in ffi/src/lib.rs checks the two match. */
 export const DEFAULT_MAX_INPUT_BYTES = 10 * 1024 * 1024
@@ -63,6 +64,7 @@ export function decodeResult(buf: Uint8Array, length: number): ProbeResult {
         encrypted: (metaOrReason & 1) !== 0,
         repaired: (metaOrReason & 2) !== 0,
         cropped: (metaOrReason & 4) !== 0,
+        undercounted: (metaOrReason & 8) !== 0,
       }
     }
     case 'unparseable':

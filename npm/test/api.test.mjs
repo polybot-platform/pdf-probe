@@ -30,6 +30,7 @@ test('reads the page count and sizes (wasm)', async () => {
     encrypted: false,
     repaired: true,
     cropped: false,
+    undercounted: false,
   })
 })
 
@@ -48,7 +49,28 @@ test('reports version, repaired, and cropped metadata', async () => {
     encrypted: false,
     repaired: false,
     cropped: true,
+    undercounted: false,
   })
+})
+
+test('reports a page tree with more pages than /Count', async () => {
+  const lying = (count) =>
+    buildPdf([
+      [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+      [2, `<< /Type /Pages /Kids [3 0 R 3 0 R 3 0 R] /Count ${count} >>`],
+      [3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] >>'],
+    ])
+  for (const engine of hasNative ? ['wasm', 'native'] : ['wasm']) {
+    const probe = await createProbe({ engine })
+    const answer = (count, options) => {
+      const { status, pages, sizes, undercounted } = probe.check(lying(count), options)
+      return { status, pages, sizes: sizes?.length, undercounted }
+    }
+    assert.deepEqual(answer(1), { status: 'ok', pages: 1, sizes: 1, undercounted: true }, engine)
+    assert.deepEqual(answer(1, { maxPages: 1 }), { status: 'ok', pages: 1, sizes: 1, undercounted: true }, engine)
+    assert.deepEqual(answer(3), { status: 'ok', pages: 3, sizes: 3, undercounted: false }, engine)
+    assert.deepEqual(answer(9), { status: 'ok', pages: 3, sizes: 3, undercounted: false }, engine)
+  }
 })
 
 test('accepts a Buffer and an ArrayBuffer', async () => {
@@ -263,6 +285,7 @@ if (!isBun) {
       encrypted: false,
       repaired: true,
       cropped: false,
+      undercounted: false,
     })
     assert.deepEqual(probe.check(pdf, { maxPages: 1 }), { status: 'tooManyPages', pages: 2 })
     probe.close()

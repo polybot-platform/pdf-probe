@@ -6,7 +6,7 @@ A small, fail-closed reader for untrusted PDFs. Given the bytes of a PDF and a p
 
 - **Page count** (`pages`)
 - **Effective size of each page** in points (`sizes`: `MediaBox ∩ CropBox`, with `/Rotate` and `/UserUnit` applied)
-- **Structural flags** collected along the way (`version`, `encrypted`, `repaired`, `cropped`)
+- **Structural flags** collected along the way (`version`, `encrypted`, `repaired`, `cropped`, `undercounted`)
 
 It does not render, extract text, decode images, or edit anything. Anything it cannot parse with confidence is refused (`unparseable`), never guessed at. Written in Rust with zero dependencies and `#![forbid(unsafe_code)]` in the parser, and shipped as WebAssembly and a native C ABI library.
 
@@ -34,6 +34,7 @@ switch (result.status) {
     // result.encrypted: boolean (opened with empty user password)
     // result.repaired: boolean (damaged xref recovered by scanning)
     // result.cropped: boolean (at least one page has CropBox < MediaBox)
+    // result.undercounted: boolean (the page tree may hold more pages than `pages`)
     break
   case 'tooManyPages': // result.pages
   case 'empty': // well-formed PDF with 0 pages
@@ -64,7 +65,7 @@ Answering that with a full PDF library loads a rendering engine, font parser, an
 - **Effective page size.** `MediaBox` intersected with `CropBox` (falling back to `MediaBox` if they do not overlap), inherited down the page tree, with `/Rotate` (90°/180°/270°) and `/UserUnit` applied. A size that overflows to infinity or underflows to zero (or a subnormal) is `Unparseable` (`page size out of range`).
 - **Real-world PDFs.** Classic cross-reference tables, cross-reference streams, hybrid files (`/XRefStm`), incremental updates (`/Prev` chains), compressed object streams (`/ObjStm`), Flate with PNG predictors (`10..=15`), and standard encryption with an empty user password (RC4 40–128 bit, AES-128, AES-256 revisions 5 and 6).
 - **Damaged cross-references.** When the cross-reference table or stream is missing or damaged, a bounded recovery scan indexes indirect objects and trailers using the same rules as `pdf.js` (and sets `repaired: true`).
-- **Page count follows `/Count`.** Like `pdf.js` and poppler, it trusts a valid `/Count` on the root `/Pages` node and falls back to walking the full tree when `/Count` is missing, invalid, or larger than the actual tree.
+- **Page count follows `/Count`.** Like `pdf.js` and poppler, it trusts a valid `/Count` on the root `/Pages` node and falls back to walking the full tree when `/Count` is missing, invalid, or larger than the actual tree. A file can claim fewer pages than it holds: `pages` is then the claimed count, and `undercounted` is `true`. It is also `true` when the tree after the counted pages can't be read, since more pages can't be ruled out. **If the next tool walks the page tree instead of trusting `/Count`, refuse files with `undercounted` set**, or `maxPages` does not bound what it will read.
 
 ---
 

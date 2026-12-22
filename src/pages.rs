@@ -42,6 +42,7 @@ pub(crate) struct Collected {
     pub count: Option<usize>,
     pub catalog_version: Option<(u8, u8)>,
     pub cropped: bool,
+    pub undercounted: bool,
 }
 
 fn parse_version(b: &[u8]) -> Option<(u8, u8)> {
@@ -105,109 +106,124 @@ pub(crate) fn collect(doc: &mut Doc, cap: usize) -> Result<Collected, Fault> {
     };
     // Never read more than one page past the cap: that is enough to know the cap was exceeded.
     let limit = count.unwrap_or(usize::MAX).min(cap.saturating_add(1));
-    let mut out = Vec::new();
-    let mut cropped = false;
-    let mut path: Vec<u32> = root_num.into_iter().collect();
-    let last = count.map(|c| c.saturating_sub(1));
-    walk(
-        doc,
-        &root,
-        &Inherit::default(),
-        0,
-        &mut path,
-        &mut out,
-        &mut cropped,
-        (limit, last),
-    )?;
+    let mut walk = Walk {
+        limit,
+        last: count.map(|c| c.saturating_sub(1)),
+        // Past the cap, or with no pages at all, the file is refused and the flag is never seen.
+        look_past: count.is_some_and(|c| c > 0 && c <= cap),
+        path: root_num.into_iter().collect(),
+        sizes: Vec::new(),
+        cropped: false,
+        undercounted: false,
+    };
+    match walk.node(doc, &root, &Inherit::default(), 0) {
+        // Every page /Count promised was read, and what follows them can't be. The answer stands, but nothing
+        // shows that no page follows: a reader that skips the damage could find more.
+        Err(fault) if walk.counted_all() && !is_limit_error(&fault.failure) => {
+            walk.undercounted = true;
+        }
+        result => result?,
+    }
     Ok(Collected {
-        sizes: out,
+        sizes: walk.sizes,
         count,
         catalog_version,
-        cropped,
+        cropped: walk.cropped,
+        undercounted: walk.undercounted,
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn walk(
-    doc: &mut Doc,
-    node: &Dict,
-    inherit: &Inherit,
-    depth: usize,
-    path: &mut Vec<u32>,
-    out: &mut Vec<PageSize>,
-    cropped: &mut bool,
-    (limit, last): (usize, Option<usize>),
-) -> Result<(), Fault> {
-    if out.len() >= limit {
-        return Ok(());
+/// A walk over the page tree: what bounds it, and what it has found.
+struct Walk {
+    /// Pages to read the size of.
+    limit: usize,
+    /// The index of the last page, going by `/Count`.
+    last: Option<usize>,
+    /// Whether to go on after `limit` pages, only to see if there is another one.
+    look_past: bool,
+    /// The object numbers from the root to the current node, to detect a loop.
+    path: Vec<u32>,
+    sizes: Vec<PageSize>,
+    cropped: bool,
+    undercounted: bool,
+}
+
+impl Walk {
+    /// Whether every page asked for has been read. A walk that is still going is looking for one more.
+    fn counted_all(&self) -> bool {
+        self.sizes.len() >= self.limit
     }
-    if depth > MAX_TREE_DEPTH {
-        return fail("the page tree is too deep");
+
+    fn done(&self) -> bool {
+        self.counted_all() && (!self.look_past || self.undercounted)
     }
-    let Some(kids) = node.get(b"Kids").cloned() else {
-        // No /Kids: this node is a page.
-        let (size, page_cropped) = page_size(doc, node, inherit)?;
-        *cropped |= page_cropped;
-        out.push(size);
-        return Ok(());
-    };
-    let kids = doc
-        .resolve(&kids)
-        .map_err(|f| tree_fault(f, out.len(), last))?;
-    let Obj::Array(kids) = kids else {
-        return fail("/Kids is not an array");
-    };
-    let mut here = inherit.clone();
-    for (key, slot) in [
-        (&b"MediaBox"[..], &mut here.media),
-        (&b"CropBox"[..], &mut here.crop),
-        (&b"Rotate"[..], &mut here.rotate),
-    ] {
-        if let Some(v) = node.get(key) {
-            *slot = Some(v.clone());
+
+    fn node(
+        &mut self,
+        doc: &mut Doc,
+        node: &Dict,
+        inherit: &Inherit,
+        depth: usize,
+    ) -> Result<(), Fault> {
+        if self.done() {
+            return Ok(());
         }
-    }
-    for kid in kids.iter() {
-        if out.len() >= limit {
-            break;
+        if depth > MAX_TREE_DEPTH {
+            return fail("the page tree is too deep");
         }
-        doc.meter.charge(cost::NODE)?;
-        match kid {
-            Obj::Ref(n, _) => {
-                if path.contains(n) {
-                    return fail("the page tree loops");
-                }
-                let fetched = doc.fetch(*n).map_err(|f| tree_fault(f, out.len(), last))?;
-                let Obj::Dict(child) = fetched else {
-                    return fail("a page tree kid is not a dictionary");
-                };
-                path.push(*n);
-                walk(
-                    doc,
-                    &child,
-                    &here,
-                    depth + 1,
-                    path,
-                    out,
-                    cropped,
-                    (limit, last),
-                )?;
-                path.pop();
+        let Some(kids) = node.get(b"Kids").cloned() else {
+            // No /Kids: this node is a page.
+            if self.counted_all() {
+                self.undercounted = true;
+                return Ok(());
             }
-            Obj::Dict(child) => walk(
-                doc,
-                child,
-                &here,
-                depth + 1,
-                path,
-                out,
-                cropped,
-                (limit, last),
-            )?,
-            _ => return fail("a page tree kid is not a reference"),
+            let (size, page_cropped) = page_size(doc, node, inherit)?;
+            self.cropped |= page_cropped;
+            self.sizes.push(size);
+            return Ok(());
+        };
+        let kids = doc
+            .resolve(&kids)
+            .map_err(|f| tree_fault(f, self.sizes.len(), self.last))?;
+        let Obj::Array(kids) = kids else {
+            return fail("/Kids is not an array");
+        };
+        let mut here = inherit.clone();
+        for (key, slot) in [
+            (&b"MediaBox"[..], &mut here.media),
+            (&b"CropBox"[..], &mut here.crop),
+            (&b"Rotate"[..], &mut here.rotate),
+        ] {
+            if let Some(v) = node.get(key) {
+                *slot = Some(v.clone());
+            }
         }
+        for kid in kids.iter() {
+            if self.done() {
+                break;
+            }
+            doc.meter.charge(cost::NODE)?;
+            match kid {
+                Obj::Ref(n, _) => {
+                    if self.path.contains(n) {
+                        return fail("the page tree loops");
+                    }
+                    let fetched = doc
+                        .fetch(*n)
+                        .map_err(|f| tree_fault(f, self.sizes.len(), self.last))?;
+                    let Obj::Dict(child) = fetched else {
+                        return fail("a page tree kid is not a dictionary");
+                    };
+                    self.path.push(*n);
+                    self.node(doc, &child, &here, depth + 1)?;
+                    self.path.pop();
+                }
+                Obj::Dict(child) => self.node(doc, child, &here, depth + 1)?,
+                _ => return fail("a page tree kid is not a reference"),
+            }
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 type Rect = [f64; 4];
